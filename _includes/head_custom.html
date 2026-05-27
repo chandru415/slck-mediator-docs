@@ -1,6 +1,17 @@
 <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
 <script>
   document.addEventListener("DOMContentLoaded", function () {
-    mermaid.initialize({ startOnLoad: true, theme: "neutral" });
+    mermaid.initialize({ startOnLoad: false, theme: "neutral" });
+
+    // Jekyll/Kramdown renders ```mermaid as <code class="language-mermaid">
+    // Mermaid needs <pre class="mermaid"> — convert them before rendering
+    document.querySelectorAll("code.language-mermaid").forEach(function (el) {
+      var pre = document.createElement("pre");
+      pre.className = "mermaid";
+      pre.textContent = el.textContent;
+      el.parentNode.replaceWith(pre);
+    });
+
+    mermaid.run();
   });
 </script>

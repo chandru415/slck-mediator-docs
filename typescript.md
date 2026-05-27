@@ -1,14 +1,25 @@
----
+﻿---
 layout: default
 title: TypeScript
 nav_order: 3
-has_children: true
+has_children: false
 ---
 
 # TypeScript Guide
 
-`@slck/mediator` is a TypeScript-first mediator kernel for Node.js.  
-The full API reference is in the [Developer Guide](https://github.com/chandru415/slck-mediator/blob/main/typescript/DEVELOPER_GUIDE.md).
+{: .no_toc }
+
+`@slck/mediator` is a TypeScript-first mediator kernel for Node.js. It is fully typed, tree-shakeable, and has zero mandatory runtime dependencies.
+
+## Table of contents
+{: .no_toc .text-delta }
+
+1. TOC
+{:toc}
+
+---
+
+## Request Lifecycle
 
 ```mermaid
 sequenceDiagram
@@ -18,11 +29,11 @@ sequenceDiagram
     participant H as Handler
 
     C->>M: send(CreateOrderCommand)
-    M->>P: Logging → Validation → Retry → Timeout
+    M->>P: Logging, Validation, Retry, Timeout
     P->>H: handle(cmd, ctx)
-    H-->>P: &#123; orderId &#125;
-    P-->>M: &#123; orderId &#125;
-    M-->>C: &#123; orderId &#125;
+    H-->>P: orderId
+    P-->>M: orderId
+    M-->>C: orderId
 ```
 
 ---
@@ -35,32 +46,44 @@ npm install @slck/mediator
 
 ### 1. Define messages
 
+Extend `RequestBase<TResponse>` for commands and queries. Extend `NotificationBase` for domain events dispatched to multiple handlers.
+
 ```ts
 import { RequestBase, NotificationBase } from '@slck/mediator';
 
-// Command (returns a value)
 class CreateOrderCommand extends RequestBase<{ orderId: string }> {
-  constructor(public readonly userId: string, public readonly amount: number) {
+  constructor(
+    public readonly userId: string,
+    public readonly amount: number,
+  ) {
     super();
   }
 }
 
-// Event (fan-out to N handlers)
 class OrderCreatedEvent extends NotificationBase {
-  constructor(public readonly orderId: string) { super(); }
+  constructor(public readonly orderId: string) {
+    super();
+  }
 }
 ```
 
 ### 2. Define handlers
 
 ```ts
-import type { RequestHandler, RequestContext } from '@slck/mediator';
+import type { RequestHandler, NotificationHandler, RequestContext } from '@slck/mediator';
 
 class CreateOrderHandler implements RequestHandler<CreateOrderCommand, { orderId: string }> {
-  async handle(cmd: CreateOrderCommand, ctx: RequestContext) {
+  async handle(cmd: CreateOrderCommand, ctx: RequestContext): Promise<{ orderId: string }> {
     const orderId = crypto.randomUUID();
     ctx.logger.info('order.created', { orderId, userId: cmd.userId });
+    await ctx.mediator.publish(new OrderCreatedEvent(orderId));
     return { orderId };
+  }
+}
+
+class OrderAuditHandler implements NotificationHandler<OrderCreatedEvent> {
+  async handle(event: OrderCreatedEvent, ctx: RequestContext): Promise<void> {
+    ctx.logger.info('audit.order_created', { orderId: event.orderId });
   }
 }
 ```
@@ -75,60 +98,97 @@ const metrics = new InMemoryMetrics();
 const tracer  = new InMemoryTracer('my-service', logger, metrics);
 
 const m = new RuntimeMediator({ logger, metrics, tracer });
-m.registerRequestHandler(CreateOrderCommand, new CreateOrderHandler());
 
-// Dispatch
+m.registerRequestHandler(CreateOrderCommand, new CreateOrderHandler());
+m.registerNotificationHandler(OrderCreatedEvent, new OrderAuditHandler());
+
 const { orderId } = await m.send(new CreateOrderCommand('user-1', 99.99));
 ```
 
 ### 4. Add middleware
 
+Register middleware in the order you want them applied (outermost first):
+
 ```ts
 import {
-  LoggingMiddleware, ValidationMiddleware, RetryMiddleware, TimeoutMiddleware,
+  LoggingMiddleware,
+  ValidationMiddleware,
+  RetryMiddleware,
+  TimeoutMiddleware,
 } from '@slck/mediator';
 
 m.registerPipeline(new LoggingMiddleware(logger));
 m.registerPipeline(new ValidationMiddleware());
-m.registerPipeline(new RetryMiddleware({ maxAttempts: 3 }));
+m.registerPipeline(new RetryMiddleware({ maxAttempts: 3, delayMs: 100 }));
 m.registerPipeline(new TimeoutMiddleware(5_000));
 ```
 
 ---
 
-## Code Generation (build-time dispatch)
+## Streaming
 
-```mermaid
-flowchart LR
-    F1["src/features/orders.ts"] --> G
-    F2["src/features/users.ts"] --> G
-    G[generate-mediator.cjs] --> GM["generated-mediator.ts"]
-    GM --> D{{"`if cmd instanceof CreateOrderCommand
-    → CreateOrderHandler
-    elif cmd instanceof GetUserQuery
-    → GetUserHandler`"}}
-    style GM fill:#e8f5e9
-    style D fill:#fff9c4
+Use `StreamRequestBase<TItem>` for requests that produce a sequence of values. The handler is an async generator; the caller receives an `AsyncIterable`.
+
+```ts
+import { StreamRequestBase } from '@slck/mediator';
+import type { StreamHandler, RequestContext } from '@slck/mediator';
+
+class PriceTickerQuery extends StreamRequestBase<number> {
+  constructor(public readonly symbol: string) { super(); }
+}
+
+class PriceTickerHandler implements StreamHandler<PriceTickerQuery, number> {
+  async *handle(req: PriceTickerQuery, ctx: RequestContext): AsyncIterable<number> {
+    for (let i = 0; i < 5; i++) {
+      yield Math.random() * 100;
+      await new Promise(r => setTimeout(r, 200));
+    }
+  }
+}
+
+m.registerStreamHandler(PriceTickerQuery, new PriceTickerHandler());
+
+for await (const price of m.stream(new PriceTickerQuery('AAPL'))) {
+  console.log(price);
+}
 ```
-
-Place your handlers in `src/features/*.ts` then run:
-
-```bash
-npm run generate   # emits src/example/generated-mediator.ts
-```
-
-The generated mediator uses direct `if/else` dispatch — no runtime Map lookups.
 
 ---
 
-## Full Reference
+## Code Generation
 
-See [DEVELOPER_GUIDE.md](https://github.com/chandru415/slck-mediator/blob/main/typescript/DEVELOPER_GUIDE.md) for:
+The build-time generator scans your handler files and emits a `GeneratedMediator` class with direct `if/instanceof` dispatch, eliminating Map lookups and enabling dead-code elimination.
 
-- Streaming (`stream()`)
-- Notifications / pub-sub (`publish()`)
-- All 11 middleware behaviours
-- Outbox, Inbox, Saga
-- Integration Event Bus (Kafka, NATS, RabbitMQ, SQS)
-- DI Container
-- OpenTelemetry adapters
+```mermaid
+flowchart LR
+    HF["Handler files"] -->|scan| GEN["generate-mediator.cjs"]
+    GEN -->|emit| GM["GeneratedMediator"]
+    GM -->|"direct instanceof dispatch"| H[Handler]
+    style GM fill:#fff9c4
+```
+
+Add the generate script to `package.json`:
+
+```json
+{
+  "scripts": {
+    "generate": "node tools/generate-mediator.cjs"
+  }
+}
+```
+
+Run before building:
+
+```bash
+npm run generate
+npm run build
+```
+
+{: .note }
+Never edit the generated file manually. Re-run the generator whenever you add, rename, or remove a handler or message type. The generator emits build-time diagnostics for duplicate handlers, missing handlers, and invalid signatures.
+
+---
+
+## Full API Reference
+
+See the [Developer Guide](https://github.com/chandru415/slck-mediator/blob/main/typescript/DEVELOPER_GUIDE.md) for the complete API including outbox, inbox, saga, event bus, and all middleware options.
