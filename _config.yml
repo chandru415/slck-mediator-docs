@@ -1,0 +1,36 @@
+title: slck-mediator
+description: >-
+  Cross-language Mediator pattern framework — TypeScript, Go, and Python.
+  CQRS dispatch · streaming · pub/sub · 11-middleware pipeline ·
+  outbox · inbox · saga · integration event bus · full observability.
+
+remote_theme: just-the-docs/just-the-docs@v0.10.0
+url: "https://chandru415.github.io/slck-mediator-docs"
+
+color_scheme: light
+
+# Navigation
+nav_sort: order
+
+# Footer links
+footer_content: "Apache-2.0 &copy; 2024 slck. Released under the <a href=\"https://www.apache.org/licenses/LICENSE-2.0\">Apache 2.0 License</a>."
+
+# Search
+search_enabled: true
+
+# GitHub link
+gh_edit_link: false
+
+aux_links:
+  "GitHub":
+    - "https://github.com/chandru415/slck-mediator"
+  "npm (@slck/mediator)":
+    - "https://www.npmjs.com/package/@slck/mediator"
+  "PyPI (slck-mediator)":
+    - "https://pypi.org/project/slck-mediator"
+
+aux_links_new_tab: true
+
+plugins:
+  - jekyll-remote-theme
+  - jekyll-seo-tag
